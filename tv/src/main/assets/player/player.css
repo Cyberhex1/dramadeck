@@ -1,0 +1,124 @@
+/* DramaDeck TV player mode: the episode's video fills the TV, everything else on the page is hidden.
+   Applied only while <html> has the dd-tv class, which player.js sets on episode pages. */
+
+html.dd-tv, html.dd-tv body {
+  background: #000 !important;
+  overflow: hidden !important;
+}
+
+/* Hide the whole page, then show only the player stage. */
+html.dd-tv body * {
+  visibility: hidden !important;
+}
+html.dd-tv .player-stage,
+html.dd-tv .player-stage video {
+  visibility: visible !important;
+}
+
+html.dd-tv .player-stage {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  margin: 0 !important;
+  z-index: 2147483000 !important;
+  background: #000 !important;
+}
+html.dd-tv .player-stage > div,
+html.dd-tv .player-stage > div > div {
+  width: 100% !important;
+  height: 100% !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+html.dd-tv .player-stage video {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  object-fit: contain !important;
+  background: #000 !important;
+  z-index: 2147483001 !important;
+}
+
+/* Our own on-screen info (player.js draws it), above the video. */
+#dd-overlay {
+  visibility: visible !important;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+  color: #f5f5f7;
+}
+#dd-overlay * {
+  visibility: inherit !important;
+}
+#dd-overlay.dd-hidden {
+  visibility: hidden !important;
+}
+#dd-overlay .dd-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 48px 6vw 4vh;
+  background: linear-gradient(to top, rgba(0, 0, 0, .85), rgba(0, 0, 0, 0));
+}
+#dd-overlay .dd-title {
+  font-size: 26px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  text-shadow: 0 1px 3px #000;
+}
+#dd-overlay .dd-sub {
+  font-size: 18px;
+  color: #c9c9d6;
+  margin-bottom: 14px;
+}
+#dd-overlay .dd-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .25);
+}
+#dd-overlay .dd-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: #ff4f8b;
+}
+#dd-overlay .dd-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 16px;
+  color: #c9c9d6;
+  margin-top: 8px;
+}
+#dd-overlay .dd-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 18px 28px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, .7);
+  font-size: 28px;
+  font-weight: 700;
+  text-align: center;
+}
+#dd-overlay .dd-center.dd-hidden {
+  visibility: hidden !important;
+}
+#dd-overlay .dd-center small {
+  display: block;
+  margin-top: 6px;
+  font-size: 17px;
+  font-weight: 400;
+  color: #c9c9d6;
+}

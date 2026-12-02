@@ -1,0 +1,298 @@
+// DramaDeck TV player: runs on the site's episode pages inside the app.
+// - Shows only the video, full height (player.css), and starts it without a click.
+// - Takes remote-control commands from the app (play/pause, seek, next/previous episode).
+// - Reports the episode and position back, so the app can save progress and resume later.
+(() => {
+  'use strict';
+  if (window.top !== window) return;
+
+  const root = document.documentElement;
+  let port = null;
+  try { port = browser.runtime.connectNative('browser'); } catch (e) { /* not in the app */ }
+  const send = (m) => { try { if (port) port.postMessage(m); } catch (e) { /* page closing */ } };
+
+  const parse = () => {
+    const m = location.pathname.match(/\/series\/([^/]+)\/episode-(\d+)/);
+    return m ? { slug: m[1], ep: parseInt(m[2], 10) } : null;
+  };
+
+  let info = { title: '', total: 0 };
+  let resume = null;
+  let lastUrl = '';
+  let playNudgeAt = 0;
+  let userPaused = false;
+  let lastReport = 0;
+  let endHandledFor = '';
+  let fixTries = 0;
+  let errorSent = false;
+  const hooked = new WeakSet();
+
+  if (parse()) root.classList.add('dd-tv');
+
+  // ---- On-screen info ----
+  let overlay = null;
+  let hideTimer = 0;
+  let centerTimer = 0;
+  const el = (tag, cls, parent) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  function ensureOverlay() {
+    if (!overlay) {
+      overlay = el('div', 'dd-hidden');
+      overlay.id = 'dd-overlay';
+      el('div', 'dd-center dd-hidden', overlay);
+      const bottom = el('div', 'dd-bottom', overlay);
+      el('div', 'dd-title', bottom);
+      el('div', 'dd-sub', bottom);
+      const bar = el('div', 'dd-bar', bottom);
+      el('div', 'dd-fill', bar);
+      const times = el('div', 'dd-times', bottom);
+      el('span', 'dd-now', times);
+      el('span', 'dd-dur', times);
+    }
+    // React may re-render the page and drop foreign nodes: put it back outside <body>.
+    if (!overlay.isConnected) root.appendChild(overlay);
+    return overlay;
+  }
+  const q = (sel) => ensureOverlay().querySelector(sel);
+  const fmt = (s) => {
+    if (!isFinite(s) || s < 0) s = 0;
+    s = Math.floor(s);
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  };
+  const video = () => document.querySelector('.player-stage video') || document.querySelector('video');
+
+  function update() {
+    const p = parse();
+    const v = video();
+    q('.dd-title').textContent = info.title || (p ? p.slug.replace(/-/g, ' ') : '');
+    q('.dd-sub').textContent = p ? 'Episode ' + p.ep + (info.total ? ' of ' + info.total : '') : '';
+    const t = v ? v.currentTime : 0;
+    const d = v && isFinite(v.duration) ? v.duration : 0;
+    q('.dd-fill').style.width = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
+    q('.dd-now').textContent = fmt(t);
+    q('.dd-dur').textContent = d ? fmt(d) : '';
+  }
+
+  function showInfo(ms) {
+    const o = ensureOverlay();
+    update();
+    o.classList.remove('dd-hidden');
+    clearTimeout(hideTimer);
+    const v = video();
+    if (v && !v.paused) {
+      hideTimer = setTimeout(() => {
+        const vv = video();
+        if (!vv || !vv.paused) o.classList.add('dd-hidden');
+      }, ms || 3500);
+    }
+  }
+
+  function flash(text, small, ms) {
+    const c = q('.dd-center');
+    c.textContent = text;
+    if (small) {
+      const s = document.createElement('small');
+      s.textContent = small;
+      c.appendChild(s);
+    }
+    c.classList.remove('dd-hidden');
+    ensureOverlay().classList.remove('dd-hidden');
+    clearTimeout(centerTimer);
+    if (ms !== 0) centerTimer = setTimeout(() => c.classList.add('dd-hidden'), ms || 900);
+  }
+  const unflash = () => { if (overlay) q('.dd-center').classList.add('dd-hidden'); };
+
+  // ---- Episodes ----
+  function goEpisode(n) {
+    const p = parse();
+    if (!p || n < 1 || (info.total && n > info.total)) return;
+    flash('Episode ' + n, info.title, 0);
+    // The site's own buttons change episode without reloading the page, which is quicker.
+    const label = n === p.ep + 1 ? 'Next episode' : n === p.ep - 1 ? 'Previous episode' : null;
+    const btn = label && document.querySelector('.player-stage [aria-label="' + label + '"]');
+    if (btn) {
+      btn.click();
+      setTimeout(() => {
+        const now = parse();
+        if (now && now.ep === p.ep) location.assign(location.pathname.replace(/episode-\d+/, 'episode-' + n));
+      }, 2500);
+    } else {
+      location.assign(location.pathname.replace(/episode-\d+/, 'episode-' + n));
+    }
+  }
+
+  function report(v, force) {
+    const p = parse();
+    if (!p || !v) return;
+    const d = isFinite(v.duration) ? v.duration : 0;
+    if (!force && (!d || v.currentTime < 1)) return;
+    lastReport = Date.now();
+    send({ type: 'progress', slug: p.slug, ep: p.ep, t: v.currentTime, d: d });
+  }
+
+  function onEnded() {
+    const p = parse();
+    const v = video();
+    if (!p || endHandledFor === location.href) return;
+    endHandledFor = location.href;
+    report(v, true);
+    if (info.total && p.ep >= info.total) {
+      flash('The end', 'That was the last episode', 0);
+      send({ type: 'finished', slug: p.slug, ep: p.ep });
+      return;
+    }
+    flash('Next: episode ' + (p.ep + 1), info.title, 0);
+    // The site usually moves on by itself; if it hasn't after a moment, do it.
+    const from = location.href;
+    setTimeout(() => { if (location.href === from) goEpisode(p.ep + 1); }, 2500);
+  }
+
+  function hook(v) {
+    if (hooked.has(v)) return;
+    hooked.add(v);
+    v.addEventListener('ended', onEnded);
+    v.addEventListener('playing', () => { userPaused = false; unflash(); errorSent = false; fixTries = 0; });
+    v.addEventListener('pause', () => { if (!v.ended) showInfo(); });
+    v.addEventListener('waiting', () => flash('Loading…', '', 0));
+    v.addEventListener('canplay', () => { if (!v.paused) unflash(); });
+  }
+
+  // The site's error panel ("Try again", "Another source", "Lower quality"): try each, then tell the app.
+  function checkError() {
+    const stage = document.querySelector('.player-stage');
+    if (!stage) return;
+    const buttons = Array.from(stage.querySelectorAll('button'));
+    const find = (t) => buttons.find((b) => (b.textContent || '').trim().toLowerCase().startsWith(t));
+    const retry = find('try again');
+    if (!retry) return;
+    const order = [retry, find('another source'), find('lower quality'), retry];
+    if (fixTries < order.length) {
+      const b = order[fixTries++] || retry;
+      flash('Having trouble playing', 'Trying again…', 0);
+      b.click();
+    } else if (!errorSent) {
+      errorSent = true;
+      flash('This episode won’t play', 'Press Back, or try another episode', 0);
+      const p = parse();
+      send({ type: 'error', slug: p && p.slug, ep: p && p.ep });
+    }
+  }
+
+  function onNavigated() {
+    const p = parse();
+    endHandledFor = '';
+    fixTries = 0;
+    errorSent = false;
+    userPaused = false;
+    if (!p) {
+      root.classList.remove('dd-tv');
+      return;
+    }
+    root.classList.add('dd-tv');
+    send({ type: 'episode', slug: p.slug, ep: p.ep });
+    flash('Episode ' + p.ep, info.title, 0);
+    showInfo(4000);
+  }
+
+  function tick() {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      onNavigated();
+    }
+    const p = parse();
+    if (!p) return;
+    root.classList.add('dd-tv');
+    ensureOverlay();
+    const v = video();
+    if (!v) {
+      // Start the episode: the site shows a cover with a Play button first.
+      const play = document.querySelector('.player-stage button[aria-label="Play"]');
+      if (play && Date.now() - playNudgeAt > 2500) {
+        playNudgeAt = Date.now();
+        play.click();
+      }
+      checkError();
+      return;
+    }
+    hook(v);
+    if (resume && resume.slug === p.slug && resume.ep === p.ep && v.readyState >= 1 && isFinite(v.duration)) {
+      if (resume.t > 3 && resume.t < v.duration - 8) {
+        v.currentTime = resume.t;
+        flash('Resuming', 'Episode ' + p.ep + ' at ' + fmt(resume.t), 1500);
+      }
+      resume = null;
+    }
+    if (v.paused && !v.ended && !userPaused && v.readyState >= 2 && Date.now() - playNudgeAt > 2500) {
+      playNudgeAt = Date.now();
+      const r = v.play();
+      if (r && r.catch) r.catch(() => {});
+    }
+    if (!v.paused && Date.now() - lastReport > 5000) report(v);
+    if (!ensureOverlay().classList.contains('dd-hidden')) update();
+    checkError();
+  }
+
+  // ---- Commands from the app (remote buttons) ----
+  if (port) {
+    port.onMessage.addListener((m) => {
+      const v = video();
+      switch (m && m.cmd) {
+        case 'init':
+          info = { title: m.title || '', total: m.total || 0 };
+          resume = m.resume || null;
+          if (overlay) update();
+          break;
+        case 'toggle':
+          if (!v) break;
+          if (v.paused) {
+            userPaused = false;
+            v.play().catch(() => {});
+            flash('▶', '', 600);
+            showInfo();
+          } else {
+            userPaused = true;
+            v.pause();
+            report(v, true);
+            flash('❚❚', '', 600);
+            showInfo();
+          }
+          break;
+        case 'seek':
+          if (!v || !isFinite(v.duration)) break;
+          v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + m.by));
+          flash((m.by > 0 ? '+' : '−') + Math.abs(m.by) + 's', fmt(v.currentTime) + ' / ' + fmt(v.duration), 700);
+          showInfo();
+          break;
+        case 'restart':
+          if (v) { v.currentTime = 0; showInfo(); }
+          break;
+        case 'next': {
+          const p = parse();
+          if (p) goEpisode(p.ep + 1);
+          break;
+        }
+        case 'prev': {
+          const p = parse();
+          if (p) goEpisode(p.ep - 1);
+          break;
+        }
+        case 'episode':
+          goEpisode(m.n);
+          break;
+        case 'info':
+          showInfo(5000);
+          break;
+        case 'report':
+          report(v, true);
+          break;
+      }
+    });
+  }
+
+  setInterval(tick, 500);
+  document.addEventListener('DOMContentLoaded', tick);
+})();

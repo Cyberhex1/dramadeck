@@ -1,0 +1,18 @@
+{
+  "manifest_version": 2,
+  "name": "DramaDeck Player",
+  "version": "1.0.0",
+  "description": "TV video mode and remote control for episode pages.",
+  "browser_specific_settings": {
+    "gecko": { "id": "player@dramadeck.app" }
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*/series/*/episode-*"],
+      "js": ["player.js"],
+      "css": ["player.css"],
+      "run_at": "document_start"
+    }
+  ],
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"]
+}
