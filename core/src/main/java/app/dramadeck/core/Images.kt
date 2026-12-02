@@ -11,7 +11,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Poster loading: memory cache, a small disk cache (posters come from many CDNs and some links
@@ -19,7 +21,11 @@ import java.util.concurrent.Executors
  */
 object Images {
     private val main = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(3)
+    // Newest request first: what's on screen now beats what was queued for rows scrolled past
+    // or a screen the user already left.
+    private val pool = ThreadPoolExecutor(3, 3, 30, TimeUnit.SECONDS, object : LinkedBlockingDeque<Runnable>() {
+        override fun offer(e: Runnable) = offerFirst(e)
+    })
     private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 10).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -47,7 +53,13 @@ object Images {
         memory.get(key)?.let { view.setImageBitmap(it); return }
         view.setImageDrawable(null)
         pool.execute {
-            val bmp = try { fetch(url, widthPx) } catch (e: Exception) { null }
+            // The view was reused for another poster while this waited: skip the download.
+            if (view.tag != url) return@execute
+            val bmp = try {
+                fetch(url, widthPx) ?: fallback(url)?.let { fetch(it, widthPx) }
+            } catch (e: Throwable) {
+                null
+            }
             if (bmp != null) memory.put(key, bmp)
             main.post {
                 if (view.tag != url) return@post
@@ -55,6 +67,10 @@ object Images {
             }
         }
     }
+
+    /** Some image hosts reject the site's resize suffix (e.g. "...jpg@w=3840"): try the plain file. */
+    private fun fallback(url: String): String? =
+        url.substringBefore("@w=").takeIf { it != url }
 
     /** Network/disk call: the decoded image, or null. */
     fun fetch(url: String, widthPx: Int): Bitmap? {
@@ -77,8 +93,22 @@ object Images {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        // Shrink to the size shown: a 540 px cover in a 300 px slot costs three times the memory.
+        if (bmp.width <= widthPx * 11 / 10) return bmp
+        val scaled = Bitmap.createScaledBitmap(bmp, widthPx, maxOf(1, bmp.height * widthPx / bmp.width), true)
+        if (scaled !== bmp) bmp.recycle()
+        return scaled
     }
+
+    /** Empties [view] and cancels its pending load. */
+    fun clear(view: ImageView) {
+        view.tag = null
+        view.setImageDrawable(null)
+    }
+
+    /** Drops decoded images kept in memory (they stay on disk). For when video needs the memory. */
+    fun clearMemory() = memory.evictAll()
 
     private fun download(url: String): ByteArray? {
         val conn = URL(url).openConnection() as HttpURLConnection

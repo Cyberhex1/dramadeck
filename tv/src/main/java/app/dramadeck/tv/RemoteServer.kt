@@ -26,9 +26,10 @@ import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 /**
- * Phone sync: a tiny HTTP server on the home network (see [Sync] for the calls), announced over
- * mDNS so the phone app finds the TV by itself. Phones pair once with a 6-digit code from
- * Settings → Phone app. Runs while the app's process is alive.
+ * The phone companion: a tiny HTTP server on the home network that serves a web app
+ * (assets/web/index.html) and the calls it uses: browse, search, save to My List, play on the TV.
+ * A phone gets in by scanning the QR code in Settings → Phone, which carries the TV's key.
+ * Runs while the app's process is alive.
  */
 class RemoteServer private constructor(private val app: Context) {
     private val pool = Executors.newFixedThreadPool(3)
@@ -144,15 +145,22 @@ class RemoteServer private constructor(private val app: Context) {
                 sock.soTimeout = 15000
                 if (!fromHome(sock)) return
                 val req = read(BufferedInputStream(sock.getInputStream())) ?: return
-                val (status, json) = try {
-                    route(req)
-                } catch (e: Exception) {
-                    Log.w(TAG, "request failed ${req.path}", e)
-                    500 to JSONObject().put("error", "Something went wrong on the TV")
+                var type = "application/json; charset=utf-8"
+                val (status, body) = if (req.method == "GET" && (req.path == "/" || req.path == "/index.html")) {
+                    // The phone web app: opened by scanning the QR code in Settings → Phone.
+                    type = "text/html; charset=utf-8"
+                    200 to app.assets.open("web/index.html").use { it.readBytes() }
+                } else {
+                    val (st, json) = try {
+                        route(req)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "request failed ${req.path}", e)
+                        500 to JSONObject().put("error", "Something went wrong on the TV")
+                    }
+                    st to json.toString().toByteArray()
                 }
-                val body = json.toString().toByteArray()
                 val head = "HTTP/1.1 $status ${if (status == 200) "OK" else "Error"}\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Type: $type\r\nCache-Control: no-store\r\n" +
                     "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                 sock.getOutputStream().apply {
                     write(head.toByteArray())
@@ -237,19 +245,72 @@ class RemoteServer private constructor(private val app: Context) {
                 val cover = s?.cover ?: o.optString("cover")
                 val total = s?.episodes ?: o.optInt("episodes")
                 val ep = o.optInt("episode", 0)
+                // "movie": true plays the whole drama as one film (from where it was left).
+                val movie = if (o.has("movie")) o.optBoolean("movie") else null
                 val intent = if (ep > 0) {
-                    PlayerActivity.intent(app, slug, title, cover, total, ep, 0.0)
+                    PlayerActivity.intent(app, slug, title, cover, total, ep, 0.0, movie == true)
                 } else {
-                    PlayerActivity.resumeIntent(app, slug, title, cover, total)
+                    PlayerActivity.resumeIntent(app, slug, title, cover, total, movie)
                 }
                 main.post {
                     app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }
                 200 to JSONObject().put("ok", true).put("title", title)
             }
+            // ---- For the phone web app ----
+            "/api/home" -> {
+                val rows = JSONArray()
+                for (c in Site.HOME_ROWS.take(6)) {
+                    val cards = try { Site.category(c.slug) } catch (e: Exception) { emptyList() }
+                    if (cards.isNotEmpty()) {
+                        rows.put(JSONObject().put("slug", c.slug).put("name", c.name).put("cards", Lists.cardsToJson(cards.take(18))))
+                    }
+                }
+                200 to JSONObject().put("rows", rows)
+                    .put("genres", JSONArray().apply { Site.GENRES.forEach { put(JSONObject().put("slug", it.slug).put("name", it.name)) } })
+            }
+            "/api/category" -> {
+                val o = JSONObject(r.body.ifEmpty { "{}" })
+                val cards = Site.category(o.optString("slug"), o.optInt("page", 1).coerceAtLeast(1))
+                200 to JSONObject().put("cards", Lists.cardsToJson(cards))
+            }
+            "/api/search" -> {
+                val o = JSONObject(r.body.ifEmpty { "{}" })
+                200 to JSONObject().put("cards", Lists.cardsToJson(Site.search(o.optString("q"))))
+            }
+            "/api/series" -> {
+                val o = JSONObject(r.body.ifEmpty { "{}" })
+                val slug = o.optString("slug")
+                val id = o.optString("profile")
+                val s = Site.series(slug)
+                Library.refreshInfo(slug, s.title, s.cover, s.episodes)
+                val g = Library.progress(id, slug)
+                200 to JSONObject().put("slug", slug).put("title", s.title).put("cover", s.cover)
+                    .put("description", s.description).put("episodes", s.episodes)
+                    .put("saved", Library.isSaved(id, slug))
+                    .put("progress", g?.toJson() ?: JSONObject.NULL)
+            }
+            "/api/save" -> {
+                val o = JSONObject(r.body.ifEmpty { "{}" })
+                val id = o.optString("profile")
+                if (Library.profile(id) == null) return 404 to JSONObject().put("error", "That profile is gone from the TV")
+                Library.setSaved(id, o.optString("slug"), o.optString("title"), o.optString("cover"), o.optInt("episodes"), o.optBoolean("saved", true))
+                200 to JSONObject().put("ok", true)
+            }
+            "/api/library" -> {
+                val o = JSONObject(r.body.ifEmpty { "{}" })
+                val id = o.optString("profile")
+                if (Library.profile(id) == null) return 404 to JSONObject().put("error", "That profile is gone from the TV")
+                200 to JSONObject()
+                    .put("saved", JSONArray().apply { Library.myList(id).forEach { put(it.toJson()) } })
+                    .put("continue", Lists.progressToJson(Library.continueWatching(id).take(20)))
+            }
             else -> 404 to JSONObject().put("error", "Unknown call")
         }
     }
+
+    /** What the TV's QR code opens on a phone: this web app, with the key that lets it in. */
+    fun phoneUrl(): String? = address()?.let { "http://$it/#k=${key()}" }
 
     companion object {
         private const val TAG = "DramaDeck"

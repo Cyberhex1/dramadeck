@@ -12,6 +12,11 @@ class TvApp : Application() {
         if (isMainProcess()) init(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) Images.clearMemory()
+    }
+
     private fun isMainProcess(): Boolean {
         val name = try {
             File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n')

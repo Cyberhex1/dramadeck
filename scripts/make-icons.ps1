@@ -61,7 +61,7 @@ function Save($bmp, [string]$path) {
 }
 
 $sizes = @{ 'mdpi' = 48; 'hdpi' = 72; 'xhdpi' = 96; 'xxhdpi' = 144; 'xxxhdpi' = 192 }
-foreach ($app in @('tv', 'phone')) {
+foreach ($app in @('tv')) {
     foreach ($k in $sizes.Keys) {
         $n = $sizes[$k]
         $bmp, $g = NewCanvas $n $n

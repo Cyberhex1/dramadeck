@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -140,6 +141,26 @@ class PosterView(context: Context, val widthPx: Int) : LinearLayout(context) {
         onFocusChangeListener = focusZoom
     }
 
+    private var url = ""
+    private var onFail: (() -> Unit)? = null
+    private var imageShown = false
+
+    /**
+     * The cover is loaded only while the poster is near the screen ([PosterWindow] decides),
+     * so long pages fit in a TV stick's memory.
+     */
+    fun showImage() {
+        if (imageShown) return
+        imageShown = true
+        Images.load(image, url, widthPx, onFail)
+    }
+
+    fun hideImage() {
+        if (!imageShown) return
+        imageShown = false
+        Images.clear(image)
+    }
+
     fun bind(c: DramaCard, subtitle: String? = null, progress: Float? = null, onImageFail: (() -> Unit)? = null) {
         card = c
         title.text = c.title
@@ -151,7 +172,71 @@ class PosterView(context: Context, val widthPx: Int) : LinearLayout(context) {
         } else {
             bar.visibility = GONE
         }
-        Images.load(image, c.cover, widthPx, onImageFail)
+        onFail = onImageFail
+        if (url != c.cover) {
+            url = c.cover
+            if (imageShown) Images.load(image, url, widthPx, onFail)
+        }
+    }
+}
+
+/**
+ * Keeps covers loaded only for posters on or near the screen, and none while the activity is
+ * hidden (e.g. behind the player). Call [start] in onStart and [stop] in onStop.
+ */
+class PosterWindow(private val activity: Activity) {
+    private val root: View get() = activity.window.decorView
+    private var active = false
+    private var queued = false
+    private val loc = IntArray(2)
+    private val onScroll = ViewTreeObserver.OnScrollChangedListener { schedule() }
+    private val onLayout = ViewTreeObserver.OnGlobalLayoutListener { schedule() }
+
+    fun start() {
+        if (active) return
+        active = true
+        root.viewTreeObserver.addOnScrollChangedListener(onScroll)
+        root.viewTreeObserver.addOnGlobalLayoutListener(onLayout)
+        schedule()
+    }
+
+    fun stop() {
+        if (!active) return
+        active = false
+        root.viewTreeObserver.removeOnScrollChangedListener(onScroll)
+        root.viewTreeObserver.removeOnGlobalLayoutListener(onLayout)
+        each(root) { it.hideImage() }
+    }
+
+    fun schedule() {
+        if (queued || !active) return
+        queued = true
+        root.postDelayed({
+            queued = false
+            if (active) update()
+        }, 60)
+    }
+
+    private fun update() {
+        val dm = activity.resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        each(root) { p ->
+            if (p.width == 0) return@each // not laid out yet; the next layout pass comes back here
+            if (!p.isShown) {
+                p.hideImage()
+                return@each
+            }
+            p.getLocationOnScreen(loc)
+            val near = loc[0] + p.width > -w / 2 && loc[0] < w + w / 2 &&
+                loc[1] + p.height > -h / 2 && loc[1] < h + h / 2
+            if (near) p.showImage() else p.hideImage()
+        }
+    }
+
+    private fun each(v: View, f: (PosterView) -> Unit) {
+        if (v is PosterView) f(v)
+        else if (v is ViewGroup) for (i in 0 until v.childCount) each(v.getChildAt(i), f)
     }
 }
 

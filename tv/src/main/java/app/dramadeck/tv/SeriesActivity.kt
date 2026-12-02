@@ -121,8 +121,21 @@ class SeriesActivity : Activity() {
                 }
                 Library.refreshInfo(slug, s.title, s.cover, s.episodes)
                 render()
+                // Find the episode Play/Resume would start while the user reads, so it starts at once.
+                Streams.prefetch(this, slug, PlayerActivity.resumePoint(slug, s.episodes).first)
             }
         }.start()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (poster.tag == null) Images.load(poster, cover, dp(250))
+    }
+
+    override fun onStop() {
+        // Behind the player: give the cover's memory to the video.
+        Images.clear(poster)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -144,8 +157,10 @@ class SeriesActivity : Activity() {
         val focusedId = currentFocus?.id ?: View.NO_ID
 
         actions.removeAllViews()
-        val play = if (g != null && (g.episode > 1 || g.positionSec > 5)) {
-            tvButton("▶  Resume episode ${g.episode}", primary = true) {
+        val started = g != null && (g.episode > 1 || g.positionSec > 5)
+        val asMovie = Movie.isOn(this, slug)
+        val play = if (started) {
+            tvButton(if (asMovie) "▶  Resume movie" else "▶  Resume episode ${g!!.episode}", primary = true) {
                 startActivity(PlayerActivity.resumeIntent(this, slug, title, cover, total))
             }
         } else {
@@ -155,9 +170,22 @@ class SeriesActivity : Activity() {
         }
         play.id = ID_PLAY
         actions.addView(play)
-        if (g != null && (g.episode > 1 || g.positionSec > 5)) {
+        // All the episodes back to back as one film.
+        if (!asMovie || !started) {
+            actions.addView(tvButton("🎬  Watch as a movie") {
+                startActivity(
+                    if (started) PlayerActivity.resumeIntent(this, slug, title, cover, total, movie = true)
+                    else PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0, movie = true),
+                )
+            }.apply { id = ID_MOVIE })
+        } else {
+            actions.addView(tvButton("Watch as episodes") {
+                startActivity(PlayerActivity.resumeIntent(this, slug, title, cover, total, movie = false))
+            }.apply { id = ID_MOVIE })
+        }
+        if (started) {
             actions.addView(tvButton("Start over") {
-                startActivity(PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0))
+                startActivity(PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0, movie = asMovie))
             }.apply { id = ID_RESTART })
         }
         val saved = Library.isSaved(profileId, slug)
@@ -203,6 +231,7 @@ class SeriesActivity : Activity() {
         private const val ID_PLAY = 0x7d0001
         private const val ID_RESTART = 0x7d0002
         private const val ID_LIST = 0x7d0003
+        private const val ID_MOVIE = 0x7d0004
 
         fun intent(context: Context, card: DramaCard): Intent =
             Intent(context, SeriesActivity::class.java)

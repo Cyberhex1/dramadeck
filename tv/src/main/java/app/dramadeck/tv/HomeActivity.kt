@@ -33,6 +33,18 @@ class HomeActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val loader = Executors.newFixedThreadPool(2)
     private var shownProfile: String? = null
+    private val posters = PosterWindow(this)
+
+    override fun onStart() {
+        super.onStart()
+        posters.start()
+    }
+
+    override fun onStop() {
+        // Behind the player: give the covers' memory to the video.
+        posters.stop()
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +80,7 @@ class HomeActivity : Activity() {
         bar.addView(tvButton("Search") { startActivity(GridActivity.search(this)) })
         bar.addView(tvButton("Genres") { startActivity(Intent(this, GenresActivity::class.java)) })
         bar.addView(tvButton("My List") { startActivity(GridActivity.myList(this)) })
+        bar.addView(tvButton("Phone") { showPhoneQr(this) })
         bar.addView(tvButton("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
         updateButton = tvButton("Update ready", primary = true) {
             startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_UPDATE, true))
@@ -132,6 +145,8 @@ class HomeActivity : Activity() {
                 startActivity(PlayerActivity.resumeIntent(this, g.slug, g.title, g.cover, g.episodes))
             }
         }
+        // The drama most likely to be resumed starts at once if its video is already found.
+        cont.firstOrNull()?.let { g -> Streams.prefetch(this, g.slug, PlayerActivity.resumePoint(g.slug, g.episodes).first) }
         val mine = Library.myList(p?.id)
         listRow.view.visibility = if (mine.isEmpty()) View.GONE else View.VISIBLE
         listRow.setItems(mine.map { it.card() }) { poster, card ->

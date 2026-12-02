@@ -198,7 +198,72 @@
     showInfo(4000);
   }
 
+  // ---- Finding the video for the app's own player (a hidden tab, mode "resolve") ----
+  // The site's player is started muted; as soon as it asks for the episode's stream, the address
+  // (and the subtitles, if any) go to the app, which plays it itself.
+  let mode = null; // null until the app says: 'play' (this page plays) or 'resolve'
+  let found = { href: '', urls: [], sub: '', at: 0, sentCount: 0, sentPlaying: false };
+  try { performance.setResourceTimingBufferSize(2000); } catch (e) { /* not allowed */ }
+
+  function resolveTick() {
+    const p = parse();
+    if (!p) return;
+    if (found.href !== location.href) {
+      found = { href: location.href, urls: [], sub: '', at: 0, sentCount: 0, sentPlaying: false };
+    }
+    const add = (u) => {
+      if (found.urls.indexOf(u) >= 0) return;
+      found.urls.push(u);
+      found.at = Date.now();
+    };
+    const v = video();
+    let playing = false;
+    if (v) {
+      v.muted = true;
+      if (v.paused && Date.now() - playNudgeAt > 2500) {
+        playNudgeAt = Date.now();
+        const r = v.play();
+        if (r && r.catch) r.catch(() => {});
+      }
+      const src = String(v.currentSrc || '');
+      if (/^https?:/.test(src)) add(src);
+      playing = v.currentTime > 0.3 && !v.paused;
+    } else {
+      const play = document.querySelector('.player-stage button[aria-label="Play"]');
+      if (play && Date.now() - playNudgeAt > 2500) {
+        playNudgeAt = Date.now();
+        play.click();
+      }
+    }
+    let entries = [];
+    try { entries = performance.getEntriesByType('resource'); } catch (e) { /* none */ }
+    for (const e of entries) {
+      const n = String(e.name || '');
+      if (!found.sub && /\.(srt|vtt)(\?|$)/i.test(n)) found.sub = n;
+      if (/\.m3u8(\?|$)/i.test(n)) add(n);
+    }
+    // Every address the player tried goes to the app, which keeps the first one that answers.
+    // Some players try a dead address first and move on, so new ones are sent as they appear,
+    // and once the video really plays the app knows no better address is coming.
+    if (!found.urls.length) return;
+    const settled = found.sub || Date.now() - found.at > 1200;
+    const fresh = found.urls.length > found.sentCount;
+    if ((settled && fresh) || (playing && !found.sentPlaying)) {
+      found.sentCount = found.urls.length;
+      found.sentPlaying = found.sentPlaying || playing;
+      send({ type: 'stream', slug: p.slug, ep: p.ep, urls: found.urls.slice().reverse(), sub: found.sub, playing: playing });
+    }
+  }
+
+  function stopVideo() {
+    const v = video();
+    if (!v) return;
+    try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone */ }
+  }
+
   function tick() {
+    if (mode === null) return;
+    if (mode === 'resolve') return resolveTick();
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       onNavigated();
@@ -241,7 +306,12 @@
     port.onMessage.addListener((m) => {
       const v = video();
       switch (m && m.cmd) {
+        case 'stop':
+          stopVideo();
+          break;
         case 'init':
+          mode = m.mode || 'play';
+          if (mode === 'resolve') { root.classList.remove('dd-tv'); setInterval(tick, 200); break; }
           info = { title: m.title || '', total: m.total || 0 };
           resume = m.resume || null;
           if (overlay) update();
@@ -257,7 +327,7 @@
             userPaused = true;
             v.pause();
             report(v, true);
-            flash('❚❚', '', 600);
+            flash('❚❚', '', 0); // stays up while paused, so it's clear why nothing moves
             showInfo();
           }
           break;

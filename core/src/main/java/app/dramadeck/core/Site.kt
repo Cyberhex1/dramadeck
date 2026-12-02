@@ -160,7 +160,7 @@ object Site {
         Regex("<meta (?:name|property)=\"${Regex.escape(name)}\" content=\"([^\"]*)\"").find(html)?.groupValues?.get(1).orEmpty()
 
     private fun attr(tag: String, name: String): String =
-        Regex("\\b${Regex.escape(name)}=\"([^\"]*)\"").find(tag)?.groupValues?.get(1).orEmpty()
+        Regex("\\b${Regex.escape(name)}=\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1).orEmpty()
 
     /** The srcset candidate closest to 384 px wide (sharp on a TV, small to download), else src. */
     private fun pickImage(img: String): String {

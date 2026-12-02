@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b12">
+<title>DramaDeck</title>
+<style>
+  :root { --bg: #0b0b12; --surface: #171722; --surface2: #23232f; --text: #f5f5f7; --muted: #9b9bab; --accent: #ff4f8b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  button, input, select { font: inherit; color: inherit; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px; background: var(--bg); }
+  header h1 { margin: 0; font-size: 22px; color: var(--accent); flex: 1; }
+  header select { background: var(--surface); border: 0; border-radius: 999px; padding: 8px 14px; max-width: 45vw; }
+  main { padding: 0 16px; }
+  h2 { font-size: 18px; margin: 22px 0 10px; }
+  .row { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
+  .row::-webkit-scrollbar { display: none; }
+  .row .card { flex: 0 0 31%; max-width: 140px; scroll-snap-align: start; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px 10px; }
+  .card { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; }
+  .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--surface); }
+  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .poster .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.25); }
+  .poster .bar i { display: block; height: 100%; background: var(--accent); }
+  .poster .mark { position: absolute; top: 6px; right: 6px; background: var(--accent); color: #fff; border-radius: 999px; width: 22px; height: 22px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+  .card .t { font-size: 13px; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .card .s { font-size: 12px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: var(--surface); border: 0; border-radius: 999px; padding: 8px 14px; font-size: 14px; }
+  .note { color: var(--muted); padding: 24px 4px; text-align: center; }
+  .search { display: flex; gap: 8px; margin-top: 6px; }
+  .search input { flex: 1; min-width: 0; background: var(--surface); border: 0; border-radius: 12px; padding: 12px 14px; outline: none; }
+  .search input:focus { box-shadow: 0 0 0 2px var(--accent); }
+  .btn { background: var(--surface2); border: 0; border-radius: 12px; padding: 12px 16px; font-weight: 600; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn:disabled { opacity: .5; }
+  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; background: #12121b; border-top: 1px solid #23232f; padding-bottom: env(safe-area-inset-bottom); }
+  nav.tabs button { flex: 1; background: none; border: 0; padding: 14px 0 16px; color: var(--muted); font-weight: 600; }
+  nav.tabs button.on { color: var(--accent); }
+  /* Drama sheet */
+  .sheet { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.6); display: none; align-items: flex-end; }
+  .sheet.open { display: flex; }
+  .sheet .box { width: 100%; max-height: 92vh; overflow-y: auto; background: var(--bg); border-radius: 20px 20px 0 0; padding: 18px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .sheet .top { display: flex; gap: 14px; }
+  .sheet .top .poster { flex: 0 0 120px; }
+  .sheet h3 { margin: 2px 0 6px; font-size: 20px; }
+  .sheet .meta { color: var(--accent); font-size: 14px; }
+  .sheet .desc { color: var(--muted); font-size: 14px; margin: 12px 0; }
+  .sheet .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0 6px; }
+  .sheet .actions .wide { grid-column: 1 / -1; }
+  .eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
+  .eps button { background: var(--surface); border: 0; border-radius: 10px; padding: 12px 0; font-weight: 600; }
+  .eps button.cur { background: var(--accent); color: #fff; }
+  .close { float: right; background: var(--surface); border: 0; border-radius: 999px; width: 34px; height: 34px; font-size: 18px; }
+  #toast { position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #2c2c3a; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 20; opacity: 0; transition: opacity .2s; pointer-events: none; white-space: nowrap; }
+  #toast.on { opacity: 1; }
+  .gate { padding: 64px 24px; text-align: center; }
+  .gate h2 { font-size: 22px; }
+  .gate p { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>DramaDeck</h1>
+  <select id="profile" aria-label="Whose list"></select>
+</header>
+<main id="main"></main>
+<nav class="tabs" id="tabs">
+  <button data-tab="discover" class="on">Discover</button>
+  <button data-tab="search">Search</button>
+  <button data-tab="list">My List</button>
+</nav>
+<div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
+<div id="toast"></div>
+<script>
+'use strict';
+// DramaDeck phone companion, served by the TV app. The QR code on the TV opens this page with the
+// TV's key in the address (#k=…); it is kept on the phone, so later visits need no scan.
+const $ = (s, el = document) => el.querySelector(s);
+const main = $('#main');
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+(function takeKey() {
+  const m = location.hash.match(/k=([0-9a-f]{16,})/i);
+  if (m) {
+    localStorage.setItem('dd.key', m[1]);
+    history.replaceState(null, '', location.pathname);
+  }
+})();
+const key = localStorage.getItem('dd.key') || '';
+let profile = localStorage.getItem('dd.profile') || '';
+let tab = 'discover';
+let homeCache = null;
+let searchState = { q: '', cards: null };
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Key': key },
+    body: JSON.stringify(body || {}),
+  });
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* empty */ }
+  if (r.status === 401) { gate(); throw new Error('Not paired'); }
+  if (!r.ok) throw new Error(j.error || 'The TV didn’t answer');
+  return j;
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
+}
+
+function gate() {
+  $('#tabs').style.display = 'none';
+  $('#profile').style.display = 'none';
+  main.innerHTML = '<div class="gate"><h2>Scan the code on your TV</h2>' +
+    '<p>On the TV, open DramaDeck → Settings → Phone, and scan the QR code with this phone’s camera.</p>' +
+    '<p>The phone needs to be on the same Wi‑Fi as the TV.</p></div>';
+}
+
+function card(c, sub, frac) {
+  const b = document.createElement('button');
+  b.className = 'card';
+  b.innerHTML = '<div class="poster">' + (c.cover ? '<img loading="lazy" alt="" src="' + esc(c.cover) + '">' : '') +
+    (frac > 0 ? '<div class="bar"><i style="width:' + Math.min(100, Math.round(frac * 100)) + '%"></i></div>' : '') +
+    '</div><div class="t">' + esc(c.title) + '</div>' + (sub ? '<div class="s">' + esc(sub) + '</div>' : '');
+  b.onclick = () => openDrama(c);
+  return b;
+}
+
+function rowEl(title, cards, sub) {
+  const wrap = document.createElement('section');
+  wrap.innerHTML = '<h2>' + esc(title) + '</h2>';
+  const row = document.createElement('div');
+  row.className = 'row';
+  cards.forEach((c) => row.appendChild(card(c, sub ? sub(c) : '', c.frac)));
+  wrap.appendChild(row);
+  return wrap;
+}
+
+function gridEl(cards) {
+  const g = document.createElement('div');
+  g.className = 'grid';
+  cards.forEach((c) => g.appendChild(card(c, c.sub, c.frac)));
+  return g;
+}
+
+// ---- Tabs ----
+
+async function showDiscover() {
+  main.innerHTML = '<div class="note">Loading…</div>';
+  try {
+    const lib = profile ? await api('/api/library', { profile }) : { continue: [] };
+    if (tab !== 'discover') return;
+    if (!homeCache) homeCache = await api('/api/home');
+    if (tab !== 'discover') return;
+    main.innerHTML = '';
+    const cont = (lib.continue || []).map((g) => ({ slug: g.slug, title: g.title, cover: g.cover, frac: g.duration > 0 ? g.position / g.duration : 0, ep: g.episode, eps: g.episodes }));
+    if (cont.length) main.appendChild(rowEl('Continue watching on the TV', cont, (c) => 'Episode ' + c.ep + (c.eps ? ' of ' + c.eps : '')));
+    homeCache.rows.forEach((r) => main.appendChild(rowEl(r.name, r.cards)));
+    const g = document.createElement('section');
+    g.innerHTML = '<h2>Genres</h2>';
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    homeCache.genres.forEach((x) => {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.textContent = x.name;
+      b.onclick = () => showGenre(x);
+      chips.appendChild(b);
+    });
+    g.appendChild(chips);
+    main.appendChild(g);
+  } catch (e) {
+    main.innerHTML = '<div class="note">' + esc(e.message) + '</div>';
+  }
+}
+
+async function showGenre(x) {
+  main.innerHTML = '<h2>' + esc(x.name) + '</h2><div class="note">Loading…</div>';
+  window.scrollTo(0, 0);
+  let page = 1;
+  const seen = new Set();
+  const grid = gridEl([]);
+  const more = document.createElement('button');
+  more.className = 'btn';
+  more.style.cssText = 'display:block;margin:18px auto';
+  more.textContent = 'More';
+  async function load() {
+    more.disabled = true;
+    try {
+      const j = await api('/api/category', { slug: x.slug, page });
+      const fresh = j.cards.filter((c) => !seen.has(c.slug));
+      fresh.forEach((c) => { seen.add(c.slug); grid.appendChild(card(c)); });
+      page++;
+      more.style.display = fresh.length ? 'block' : 'none';
+    } catch (e) { toast(e.message); }
+    more.disabled = false;
+  }
+  await load();
+  main.innerHTML = '<h2>' + esc(x.name) + '</h2>';
+  main.appendChild(grid);
+  main.appendChild(more);
+  more.onclick = load;
+}
+
+function showSearch() {
+  main.innerHTML = '<form class="search" id="sf"><input id="q" type="search" enterkeyhint="search" placeholder="Title, actor, or a word like “CEO”" autocomplete="off"><button class="btn primary">Search</button></form><div id="results"></div>';
+  const q = $('#q');
+  q.value = searchState.q;
+  if (searchState.cards) renderResults();
+  else q.focus();
+  $('#sf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = q.value.trim();
+    if (!text) return;
+    q.blur();
+    searchState = { q: text, cards: null };
+    $('#results').innerHTML = '<div class="note">Searching…</div>';
+    try {
+      const j = await api('/api/search', { q: text });
+      if (searchState.q !== text) return;
+      searchState.cards = j.cards;
+      renderResults();
+    } catch (e) {
+      $('#results').innerHTML = '<div class="note">' + esc(e.message) + '</div>';
+    }
+  };
+}
+
+function renderResults() {
+  const r = $('#results');
+  if (!r) return;
+  if (!searchState.cards.length) { r.innerHTML = '<div class="note">No dramas found for “' + esc(searchState.q) + '”.</div>'; return; }
+  r.innerHTML = '<h2>' + searchState.cards.length + ' results</h2>';
+  r.appendChild(gridEl(searchState.cards));
+}
+
+async function showList() {
+  main.innerHTML = '<div class="note">Loading…</div>';
+  try {
+    const j = await api('/api/library', { profile });
+    if (tab !== 'list') return;
+    main.innerHTML = '';
+    if (j.continue.length) {
+      main.appendChild(rowEl('Continue watching', j.continue.map((g) => ({ slug: g.slug, title: g.title, cover: g.cover, frac: g.duration > 0 ? g.position / g.duration : 0, ep: g.episode, eps: g.episodes })),
+        (c) => 'Episode ' + c.ep + (c.eps ? ' of ' + c.eps : '')));
+    }
+    const h = document.createElement('h2');
+    h.textContent = 'My List';
+    main.appendChild(h);
+    if (!j.saved.length) {
+      main.insertAdjacentHTML('beforeend', '<div class="note">Nothing saved yet. Open a drama and tap “+ My List”.</div>');
+    } else {
+      main.appendChild(gridEl(j.saved.map((d) => ({ slug: d.slug, title: d.title, cover: d.cover, sub: d.episodes ? d.episodes + ' episodes' : '' }))));
+    }
+  } catch (e) {
+    main.innerHTML = '<div class="note">' + esc(e.message) + '</div>';
+  }
+}
+
+function show(name) {
+  tab = name;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  window.scrollTo(0, 0);
+  if (name === 'discover') showDiscover();
+  else if (name === 'search') showSearch();
+  else showList();
+}
+document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => show(b.dataset.tab); });
+
+// ---- A drama ----
+
+async function openDrama(c) {
+  const sheet = $('#sheet');
+  const box = $('#sheetBox');
+  box.innerHTML = '<button class="close" aria-label="Close">✕</button><div class="top"><div class="poster">' +
+    (c.cover ? '<img alt="" src="' + esc(c.cover) + '">' : '') + '</div><div><h3>' + esc(c.title) + '</h3><div class="meta">Loading…</div></div></div>';
+  sheet.classList.add('open');
+  $('.close', box).onclick = closeSheet;
+  let d;
+  try {
+    d = await api('/api/series', { slug: c.slug, profile });
+  } catch (e) {
+    $('.meta', box).textContent = e.message;
+    return;
+  }
+  const g = d.progress;
+  const resumeEp = g && !(g.episodes && g.episode >= g.episodes && g.duration > 0 && g.position >= g.duration - 5) ? g.episode : 0;
+  box.innerHTML = '<button class="close" aria-label="Close">✕</button>' +
+    '<div class="top"><div class="poster">' + (d.cover ? '<img alt="" src="' + esc(d.cover) + '">' : '') + '</div>' +
+    '<div><h3>' + esc(d.title) + '</h3><div class="meta">' + (d.episodes ? d.episodes + ' episodes' : '') +
+    (resumeEp ? ' · you’re on episode ' + resumeEp : '') + '</div></div></div>' +
+    (d.description ? '<div class="desc">' + esc(d.description) + '</div>' : '') +
+    '<div class="actions">' +
+    '<button class="btn primary wide" id="play">▶ ' + (resumeEp ? 'Resume on TV' : 'Play on TV') + '</button>' +
+    '<button class="btn" id="save">' + (d.saved ? '✓ In My List' : '+ My List') + '</button>' +
+    '<button class="btn" id="movie">Watch as a movie</button>' +
+    '</div><h2>Episodes</h2><div class="eps" id="eps"></div>';
+  $('.close', box).onclick = closeSheet;
+  const eps = $('#eps', box);
+  for (let n = 1; n <= d.episodes; n++) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    if (n === resumeEp) b.className = 'cur';
+    b.onclick = () => play(d, n);
+    eps.appendChild(b);
+  }
+  $('#play', box).onclick = () => play(d, 0);
+  $('#movie', box).onclick = () => play(d, 0, true);
+  $('#save', box).onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    const want = !d.saved;
+    btn.disabled = true;
+    try {
+      await api('/api/save', { profile, slug: d.slug, title: d.title, cover: d.cover, episodes: d.episodes, saved: want });
+      d.saved = want;
+      btn.textContent = want ? '✓ In My List' : '+ My List';
+      toast(want ? 'Added to My List' : 'Removed from My List');
+      if (tab === 'list') showList();
+    } catch (e) { toast(e.message); }
+    btn.disabled = false;
+  };
+}
+
+async function play(d, episode, movie) {
+  try {
+    await api('/api/play', { slug: d.slug, title: d.title, cover: d.cover, episodes: d.episodes, episode, profile, ...(movie ? { movie: true } : {}) });
+    toast(movie ? 'Playing the whole drama on the TV' : episode ? 'Playing episode ' + episode + ' on the TV' : 'Playing on the TV');
+    closeSheet();
+  } catch (e) { toast(e.message); }
+}
+
+function closeSheet() { $('#sheet').classList.remove('open'); }
+$('#sheet').addEventListener('click', (ev) => { if (ev.target.id === 'sheet') closeSheet(); });
+
+// ---- Start ----
+
+async function start() {
+  if (!key) return gate();
+  try {
+    const j = await api('/api/profiles');
+    const sel = $('#profile');
+    sel.innerHTML = j.profiles.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
+    if (!j.profiles.some((p) => p.id === profile)) profile = j.profiles.length ? j.profiles[0].id : '';
+    sel.value = profile;
+    sel.style.display = j.profiles.length > 1 ? '' : 'none';
+    sel.onchange = () => { profile = sel.value; localStorage.setItem('dd.profile', profile); show(tab); };
+    localStorage.setItem('dd.profile', profile);
+    show('discover');
+  } catch (e) {
+    if (e.message !== 'Not paired') main.innerHTML = '<div class="note">Can’t reach the TV. Is DramaDeck open on it, and is this phone on the same Wi‑Fi?</div>';
+  }
+}
+start();
+</script>
+</body>
+</html>

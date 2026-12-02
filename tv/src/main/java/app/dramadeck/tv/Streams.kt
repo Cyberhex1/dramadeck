@@ -1,0 +1,327 @@
+package app.dramadeck.tv
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import app.dramadeck.core.Site
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.WebExtension
+
+/**
+ * Finds the video of an episode: opens the site's episode page in a hidden Gecko tab (no picture,
+ * no sound), lets the site's own player work out where the episode streams from, and hands that
+ * address to the app's video player. Results are kept for a few hours, and the next episode is
+ * looked up while the current one plays, so starting, resuming and moving on are quick.
+ */
+object Streams {
+    data class Stream(val url: String, val subtitle: String?, val foundAt: Long)
+
+    private const val TAG = "DramaDeck"
+    private const val TIMEOUT_MS = 25_000L
+    private const val KEEP_MS = 24L * 60 * 60 * 1000
+
+    private class Job(val slug: String, val ep: Int, val callbacks: MutableList<(Stream?) -> Unit>) {
+        val key get() = key(slug, ep)
+        val tried = LinkedHashSet<String>()
+        var checks = 0
+        var sawPlaying = false
+    }
+
+    /** Checks addresses off the main thread. */
+    private val checker = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** Dramas whose videos only play inside the site's page; they go straight to the web player for a while. */
+    private val webOnly = HashMap<String, Long>()
+    private const val WEB_ONLY_MS = 6L * 60 * 60 * 1000
+
+    fun isWebOnly(slug: String) = webOnly[slug]?.let { System.currentTimeMillis() - it < WEB_ONLY_MS } == true
+
+    /** True when the address answers with a playlist or video (some players try dead addresses first). */
+    private fun answers(url: String): Boolean {
+        var c: java.net.HttpURLConnection? = null
+        return try {
+            c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", PlayerActivity.USER_AGENT)
+                setRequestProperty("Range", "bytes=0-511")
+            }
+            val code = c.responseCode
+            if (code !in 200..299) return false.also { Log.i(TAG, "skip $url: $code") }
+            val type = c.contentType.orEmpty().lowercase()
+            if (type.startsWith("video/")) return true
+            val head = c.inputStream.use { s -> ByteArray(16).let { b -> String(b, 0, maxOf(0, s.read(b))) } }
+            head.trimStart('﻿', ' ', '\r', '\n').startsWith("#EXTM3U").also { if (!it) Log.i(TAG, "skip $url: not a playlist ($type)") }
+        } catch (e: Exception) {
+            Log.i(TAG, "skip $url: ${e.message}")
+            false
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val cache = HashMap<String, Stream>()
+    private val queue = ArrayDeque<Job>()
+    private var current: Job? = null
+    private var session: GeckoSession? = null
+    private var port: WebExtension.Port? = null
+    private var appContext: Context? = null
+
+    private fun key(slug: String, ep: Int) = "$slug#$ep"
+
+    fun cached(slug: String, ep: Int): Stream? {
+        load()
+        val now = System.currentTimeMillis()
+        return cache[key(slug, ep)]?.takeIf { now - it.foundAt < KEEP_MS && now < expiresAt(it.url) - 60_000 }
+    }
+
+    /** Some providers sign their addresses with an expiry time (…?verify=<unix seconds>-<signature>). */
+    private fun expiresAt(url: String): Long =
+        Regex("[?&]verify=(\\d{10})-").find(url)?.groupValues?.get(1)?.toLongOrNull()?.times(1000) ?: Long.MAX_VALUE
+
+    /** Forget an address that didn't play (it may have expired). */
+    fun forget(slug: String, ep: Int) {
+        cache.remove(key(slug, ep))
+        save()
+    }
+
+    // Found addresses are kept across app restarts (a day), so resuming tomorrow is quick too.
+    private var loaded = false
+
+    private fun prefs() = appContext?.getSharedPreferences("streams", Context.MODE_PRIVATE)
+
+    private fun load() {
+        if (loaded) return
+        val p = prefs() ?: return
+        loaded = true
+        try {
+            val o = JSONObject(p.getString("cache", "{}") ?: "{}")
+            for (k in o.keys()) {
+                val e = o.getJSONObject(k)
+                cache[k] = Stream(e.getString("u"), e.optString("s").takeIf { it.isNotEmpty() }, e.getLong("t"))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "stream cache unreadable", e)
+        }
+    }
+
+    private fun save() {
+        val p = prefs() ?: return
+        val now = System.currentTimeMillis()
+        cache.entries.removeAll { now - it.value.foundAt > KEEP_MS }
+        val o = JSONObject()
+        for ((k, s) in cache) o.put(k, JSONObject().put("u", s.url).put("s", s.subtitle.orEmpty()).put("t", s.foundAt))
+        p.edit().putString("cache", o.toString()).apply()
+    }
+
+    /** Looks up an episode's video; [urgent] puts it ahead of background look-ups. Main thread only. */
+    fun get(context: Context, slug: String, ep: Int, urgent: Boolean = true, done: (Stream?) -> Unit) {
+        appContext = context.applicationContext
+        cached(slug, ep)?.let { s -> main.post { done(s) }; return }
+        if (isWebOnly(slug)) { main.post { done(null) }; return }
+        val k = key(slug, ep)
+        current?.takeIf { it.key == k }?.let { it.callbacks += done; return }
+        queue.firstOrNull { it.key == k }?.let { job ->
+            job.callbacks += done
+            if (urgent) { queue.remove(job); queue.addFirst(job) }
+            return
+        }
+        val job = Job(slug, ep, mutableListOf(done))
+        if (urgent) queue.addFirst(job) else queue.addLast(job)
+        pump()
+    }
+
+    /** Looks up an episode in the background, so it starts at once when chosen. */
+    fun prefetch(context: Context, slug: String, ep: Int) {
+        appContext = context.applicationContext
+        if (slug.isEmpty() || ep < 1 || cached(slug, ep) != null || isWebOnly(slug)) return
+        get(context, slug, ep, urgent = false) {}
+    }
+
+    private fun pump() {
+        if (current != null) return
+        val job = queue.removeFirstOrNull()
+        if (job == null) {
+            // Nothing left to look up: empty the hidden tab so the site's page doesn't use memory.
+            session?.loadUri("about:blank")
+            return
+        }
+        current = job
+        ensureSession() ?: return finish(job, null)
+        main.removeCallbacks(timeout)
+        main.postDelayed(timeout, TIMEOUT_MS)
+        if (extensionReady) load(job)
+    }
+
+    private fun load(job: Job) {
+        session?.loadUri(Site.episodeUrl(job.slug, job.ep))
+    }
+
+    private var extensionReady = false
+
+    private val timeout = Runnable {
+        current?.let {
+            Log.w(TAG, "no video found for ${it.key}")
+            finish(it, null)
+        }
+    }
+
+    private fun finish(job: Job, stream: Stream?) {
+        main.removeCallbacks(timeout)
+        if (current === job) current = null
+        if (stream != null) {
+            cache[job.key] = stream
+            save()
+        }
+        send("stop")
+        job.callbacks.forEach { cb -> try { cb(stream) } catch (e: Exception) { Log.w(TAG, "stream callback", e) } }
+        pump()
+    }
+
+    private fun ensureSession(): GeckoSession? {
+        session?.let { return it }
+        val ctx = appContext ?: return null
+        val s = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+                .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+                .suspendMediaWhenInactive(false)
+                .build(),
+        )
+        s.navigationDelegate = navigation
+        s.permissionDelegate = permissions
+        s.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) = reset()
+            override fun onKill(session: GeckoSession) = reset()
+        }
+        s.open(Gecko.runtime(ctx))
+        s.setActive(true)
+        session = s
+        extensionReady = false
+        // The page can only report the video once the player extension listens to this tab.
+        Gecko.playerExtension(ctx).accept({ ext ->
+            main.post {
+                if (session !== s) return@post
+                if (ext != null) s.webExtensionController.setMessageDelegate(ext, messages, "browser")
+                extensionReady = true
+                current?.let { load(it) }
+            }
+        }, { e ->
+            Log.w(TAG, "player extension failed", e)
+            main.post { current?.let { finish(it, null) } }
+        })
+        return s
+    }
+
+    /** The hidden tab crashed or was closed for memory: start again with a new one. */
+    private fun reset() {
+        main.post {
+            port = null
+            try { session?.close() } catch (e: Exception) { /* already gone */ }
+            session = null
+            val job = current
+            current = null
+            if (job != null) queue.addFirst(job)
+            pump()
+        }
+    }
+
+    private val messages = object : WebExtension.MessageDelegate {
+        override fun onConnect(p: WebExtension.Port) {
+            port = p
+            p.setDelegate(portDelegate)
+            send("init") { put("mode", "resolve") }
+        }
+    }
+
+    private val portDelegate = object : WebExtension.PortDelegate {
+        override fun onPortMessage(message: Any, p: WebExtension.Port) {
+            val m = message as? JSONObject ?: return
+            if (m.optString("type") != "stream") return
+            main.post {
+                val job = current ?: return@post
+                if (m.optString("slug") != job.slug || m.optInt("ep") != job.ep) return@post
+                val list = m.optJSONArray("urls")
+                val urls = (0 until (list?.length() ?: 0)).map { direct(list!!.optString(it)) }
+                    .filter { it.isNotEmpty() && it !in job.tried }
+                val sub = m.optString("sub").takeIf { it.isNotEmpty() }?.let { direct(it) }
+                if (m.optBoolean("playing")) job.sawPlaying = true
+                job.tried += urls
+                job.checks++
+                checker.execute {
+                    val good = urls.firstOrNull { answers(it) }
+                    main.post {
+                        job.checks--
+                        if (current !== job) return@post
+                        if (good != null) {
+                            Log.i(TAG, "video for ${job.key}: $good subtitles: $sub")
+                            finish(job, Stream(good, sub, System.currentTimeMillis()))
+                        } else if (job.sawPlaying && job.checks == 0) {
+                            // The site plays a video this app can't open directly: the web player will do.
+                            Log.w(TAG, "no direct video for ${job.key} (tried ${job.tried})")
+                            webOnly[job.slug] = System.currentTimeMillis()
+                            finish(job, null)
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onDisconnect(p: WebExtension.Port) {
+            if (port === p) port = null
+        }
+    }
+
+    private fun send(cmd: String, extra: JSONObject.() -> Unit = {}) {
+        val p = port ?: return
+        try {
+            p.postMessage(JSONObject().put("cmd", cmd).apply(extra))
+        } catch (e: Exception) {
+            Log.w(TAG, "post failed", e)
+        }
+    }
+
+    /**
+     * The site fetches videos through a relay that only answers its own pages
+     * (https://relay/https/provider/path); the provider's own address works anywhere.
+     */
+    fun direct(url: String): String {
+        val m = Regex("^https?://[^/]+/(https?)/(.+)$").find(url) ?: return url
+        return "${m.groupValues[1]}://${m.groupValues[2]}"
+    }
+
+    private val navigation = object : GeckoSession.NavigationDelegate {
+        override fun onLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest,
+        ): GeckoResult<AllowOrDeny>? {
+            val host = Uri.parse(request.uri).host.orEmpty()
+            val site = Prefs.siteHost
+            val ok = request.uri.startsWith("about:") || host == site || host.endsWith(".$site")
+            return GeckoResult.fromValue(if (ok) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+        }
+
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? = null
+    }
+
+    private val permissions = object : GeckoSession.PermissionDelegate {
+        override fun onContentPermissionRequest(
+            session: GeckoSession,
+            perm: GeckoSession.PermissionDelegate.ContentPermission,
+        ): GeckoResult<Int>? {
+            val autoplay = perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
+                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
+            return GeckoResult.fromValue(
+                if (autoplay) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
+            )
+        }
+    }
+}

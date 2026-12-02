@@ -55,6 +55,8 @@ android {
             isEnable = true
             reset()
             include("armeabi-v7a", "arm64-v8a")
+            // -Pemu adds an x86_64 APK for testing on the Android emulator.
+            if (project.hasProperty("emu")) include("x86_64")
             isUniversalApk = false
         }
     }
@@ -96,6 +98,13 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // Episodes play in Android's own video player (hardware decoding, smooth on low-memory sticks);
+    // Gecko only opens the site's episode page to find the video.
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    // QR code for the phone web app.
+    implementation("com.google.zxing:core:3.5.3")
     "modernImplementation"("org.mozilla.geckoview:geckoview:$geckoviewModern")
     "legacyImplementation"("org.mozilla.geckoview:geckoview:$geckoviewLegacy")
 }

@@ -18,7 +18,6 @@ class SettingsActivity : Activity() {
 
     private lateinit var list: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
-    private var pairDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,21 +56,17 @@ class SettingsActivity : Activity() {
                 .setNegativeButton("Cancel", null).show()
         }
 
-        section("Phone app")
+        section("Phone")
         val server = RemoteServer.get(this)
-        val phones = Prefs.pairedPhones
         item(
-            "Pair a phone",
-            "Install DramaDeck Phone, open its TV tab and enter the code. Paired: " +
-                (if (phones.isEmpty()) "none" else phones.joinToString()),
-            "Show code",
-        ) { showPairCode() }
-        if (phones.isNotEmpty()) {
-            item("Unpair phones", "Phones will need a new code to sync", "Unpair all") {
-                server.newKey()
-                toast("Phones unpaired")
-                render()
-            }
+            "Use your phone",
+            "Scan a QR code to browse, search and save dramas on your phone and play them here. No app to install.",
+            "Show QR code",
+        ) { showPhoneQr(this) }
+        item("Phone access", "Phones that scanned the code stay connected. This stops them until they scan again.", "Reset") {
+            server.newKey()
+            toast("Phones disconnected")
+            render()
         }
 
         section("Ad blocking")
@@ -163,33 +158,6 @@ class SettingsActivity : Activity() {
         row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(tvButton(button) { onClick() }.apply { tag = label })
         list.addView(row)
-    }
-
-    private fun showPairCode() {
-        val server = RemoteServer.get(this)
-        val addr = server.address()
-        val msg: TextView = text("", 20f).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(24), dp(16), dp(24), dp(8))
-        }
-        fun fill() {
-            val code = server.pairCode()
-            msg.text = "On your phone, open DramaDeck → TV, pick this TV and enter:\n\n" +
-                "${code.substring(0, 3)} ${code.substring(3)}\n\n" +
-                (if (addr != null) "If the phone doesn't list this TV, type its address: $addr" else "This TV isn't on a network right now.")
-        }
-        fill()
-        server.onPaired = { phone ->
-            pairDialog?.dismiss()
-            toast("$phone is paired")
-            render()
-        }
-        pairDialog = tvDialog(this)
-            .setTitle("Pair a phone")
-            .setView(msg)
-            .setPositiveButton("Done", null)
-            .setOnDismissListener { server.onPaired = null }
-            .show()
     }
 
     // ---- Updates ----

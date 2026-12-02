@@ -105,6 +105,18 @@ class GridActivity : Activity() {
         }
     }
 
+    private val posters = PosterWindow(this)
+
+    override fun onStart() {
+        super.onStart()
+        posters.start()
+    }
+
+    override fun onStop() {
+        posters.stop()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         if (mode == MODE_MYLIST) showMyList()

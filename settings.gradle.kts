@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DramaDeck"
-include(":core", ":tv", ":phone")
+include(":core", ":tv")
