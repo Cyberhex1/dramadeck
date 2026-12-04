@@ -89,7 +89,13 @@ class SeriesActivity : Activity() {
         right.addView(titleView)
         right.addView(meta)
         right.addView(desc)
-        right.addView(actions)
+        // Scrolls sideways if the buttons need more room than the page has, rather than squeezing them.
+        right.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
+            addView(actions)
+        })
         right.addView(text("Episodes", 20f, bold = true).apply { setPadding(dp(6), dp(16), 0, dp(4)) })
         right.addView(ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -159,29 +165,26 @@ class SeriesActivity : Activity() {
         actions.removeAllViews()
         val started = g != null && (g.episode > 1 || g.positionSec > 5)
         val asMovie = Movie.isOn(this, slug)
-        val play = if (started) {
-            tvButton(if (asMovie) "▶  Resume movie" else "▶  Resume episode ${g!!.episode}", primary = true) {
-                startActivity(PlayerActivity.resumeIntent(this, slug, title, cover, total))
-            }
+        // Two ways to watch, always both on offer: episode by episode, or all of it as one film.
+        // The way it was last watched comes first and is highlighted.
+        fun open(movie: Boolean) = startActivity(
+            if (started) PlayerActivity.resumeIntent(this, slug, title, cover, total, movie = movie)
+            else PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0, movie = movie),
+        )
+        val byEpisode = tvButton(
+            if (started) "▶  Resume episode ${g!!.episode}" else "▶  Play episodes",
+            primary = !asMovie,
+        ) { open(false) }.apply { id = ID_PLAY }
+        val film = tvButton(
+            if (started) "🎬  Resume movie" else "🎬  Play as a movie",
+            primary = asMovie,
+        ) { open(true) }.apply { id = ID_MOVIE }
+        if (asMovie) {
+            actions.addView(film)
+            actions.addView(byEpisode)
         } else {
-            tvButton("▶  Play", primary = true) {
-                startActivity(PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0))
-            }
-        }
-        play.id = ID_PLAY
-        actions.addView(play)
-        // All the episodes back to back as one film.
-        if (!asMovie || !started) {
-            actions.addView(tvButton("🎬  Watch as a movie") {
-                startActivity(
-                    if (started) PlayerActivity.resumeIntent(this, slug, title, cover, total, movie = true)
-                    else PlayerActivity.intent(this, slug, title, cover, total, 1, 0.0, movie = true),
-                )
-            }.apply { id = ID_MOVIE })
-        } else {
-            actions.addView(tvButton("Watch as episodes") {
-                startActivity(PlayerActivity.resumeIntent(this, slug, title, cover, total, movie = false))
-            }.apply { id = ID_MOVIE })
+            actions.addView(byEpisode)
+            actions.addView(film)
         }
         if (started) {
             actions.addView(tvButton("Start over") {
@@ -213,7 +216,7 @@ class SeriesActivity : Activity() {
                 val current = g?.episode == n
                 val b: Button = tvButton(n.toString(), primary = current) {
                     val resume = if (g?.episode == n) g.positionSec else 0.0
-                    startActivity(PlayerActivity.intent(this, slug, title, cover, total, n, resume))
+                    startActivity(PlayerActivity.intent(this, slug, title, cover, total, n, resume, movie = asMovie))
                 }
                 b.layoutParams = LinearLayout.LayoutParams(dp(68), dp(52)).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) }
                 b.setPadding(0, 0, 0, 0)
@@ -221,7 +224,7 @@ class SeriesActivity : Activity() {
             }
         }
         val refocus = findViewById<View>(focusedId)
-        if (refocus != null && refocus.isShown) refocus.requestFocus() else play.requestFocus()
+        if (refocus != null && refocus.isShown) refocus.requestFocus() else (if (asMovie) film else byEpisode).requestFocus()
     }
 
     companion object {

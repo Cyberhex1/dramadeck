@@ -130,13 +130,26 @@ class PlayerActivity : Activity() {
         saveProgress(flush = true)
         readIntent(intent)
         hideMenu()
-        if (web) {
-            sendInit()
-            session?.loadUri(Site.episodeUrl(slug, episode))
-        } else if (exo != null) {
-            exo?.clearMediaItems()
-            startEpisode(episode, resumeSec)
+        // A different drama may play in the app's own player even if the last one needed the site's page.
+        if (web) stopWeb()
+        if (exo == null) createPlayer()
+        exo?.clearMediaItems()
+        startEpisode(episode, resumeSec)
+    }
+
+    /** Back from the site's page to the app's own player. */
+    private fun stopWeb() {
+        if (!web) return
+        port = null
+        geckoView?.let { gv ->
+            gv.releaseSession()
+            root.removeView(gv)
         }
+        geckoView = null
+        session?.close()
+        session = null
+        web = false
+        playerView.visibility = View.VISIBLE
     }
 
     // ---- Views ----
@@ -589,9 +602,16 @@ class PlayerActivity : Activity() {
             put("mode", "play")
             put("title", title)
             put("total", total)
+            if (movie) put("movie", movieJson())
             if (resumeSec > 3) put("resume", JSONObject().put("slug", slug).put("ep", episode).put("t", resumeSec))
         }
         resumeSec = 0.0
+    }
+
+    /** The movie's timeline for the site's page, so its bar and clock cover the whole drama. */
+    private fun movieJson(): JSONObject {
+        val (starts, length) = Movie.starts(this, slug, total)
+        return JSONObject().put("starts", org.json.JSONArray(starts)).put("length", length)
     }
 
     private fun onPageMessage(m: JSONObject) {
@@ -612,6 +632,7 @@ class PlayerActivity : Activity() {
                 episode = m.optInt("ep", episode)
                 lastPosition = m.optDouble("t", 0.0)
                 lastDuration = m.optDouble("d", 0.0)
+                Movie.setDuration(this, slug, episode, lastDuration)
                 saveProgress()
             }
             "finished" -> {
@@ -815,14 +836,14 @@ class PlayerActivity : Activity() {
         menuRow.addView(first)
         if (movie) {
             menuRow.addView(tvButton("Jump to part") { showEpisodes() })
-            menuRow.addView(tvButton("Start from the beginning") { hideMenu(); saveProgress(flush = true); startEpisode(1, 0.0) })
+            menuRow.addView(tvButton("Start from the beginning") { hideMenu(); saveProgress(flush = true); if (web) goEpisode(1) else startEpisode(1, 0.0) })
             menuRow.addView(tvButton("Watch as episodes") { setMovie(false) })
         } else {
             menuRow.addView(tvButton("Episodes") { showEpisodes() })
             if (episode > 1) menuRow.addView(tvButton("Previous episode") { hideMenu(); goEpisode(episode - 1) })
             if (total == 0 || episode < total) menuRow.addView(tvButton("Next episode") { hideMenu(); goEpisode(episode + 1) })
             menuRow.addView(tvButton("Restart episode") { hideMenu(); restartEpisode() })
-            if (!web) menuRow.addView(tvButton("Watch as a movie") { setMovie(true) })
+            menuRow.addView(tvButton("Watch as a movie") { setMovie(true) })
         }
         menuRow.addView(tvButton(if (saved) "✓ In My List" else "+ My List") {
             Library.setSaved(profileId, slug, title, cover, total, !saved)
@@ -841,6 +862,10 @@ class PlayerActivity : Activity() {
         Movie.setOn(this, slug, on)
         hideMenu()
         if (on) lineUpNext()
+        if (web) {
+            send("movie") { put("movie", if (on) movieJson() else JSONObject.NULL) }
+            return
+        }
         flash(if (on) "Watching as a movie" else "Watching episode by episode", if (on) "" else "Episode $episode", 1500)
         showInfo()
     }

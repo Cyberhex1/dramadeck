@@ -6,5 +6,5 @@ plugins {
 }
 
 // One version for both apps: a release always ships a matching TV and phone app.
-extra["appVersion"] = "1.0.0"
-extra["buildNumber"] = 1
+extra["appVersion"] = "1.1.0"
+extra["buildNumber"] = 2

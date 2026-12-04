@@ -26,11 +26,22 @@ object Movie {
 
     /** Where episode [ep] starts in the movie, and how long the whole movie is (estimated where unknown). */
     fun timeline(c: Context, slug: String, total: Int, ep: Int): Pair<Double, Double> {
-        val count = if (total > 0) total else ep
+        val lengths = lengths(c, slug, if (total > 0) total else ep)
+        return Pair(lengths.take(ep - 1).sum(), lengths.sum())
+    }
+
+    /** Where every episode starts in the movie (index 0 is episode 1), and the movie's length. */
+    fun starts(c: Context, slug: String, total: Int): Pair<List<Double>, Double> {
+        val lengths = lengths(c, slug, total.coerceAtLeast(1))
+        var at = 0.0
+        val starts = lengths.map { l -> at.also { at += l } }
+        return Pair(starts, at)
+    }
+
+    private fun lengths(c: Context, slug: String, count: Int): List<Double> {
         val known = (1..count).map { duration(c, slug, it) }
         val seen = known.filter { it > 0 }
         val guess = if (seen.isEmpty()) 90.0 else seen.average()
-        val lengths = known.map { if (it > 0) it else guess }
-        return Pair(lengths.take(ep - 1).sum(), lengths.sum())
+        return known.map { if (it > 0) it else guess }
     }
 }

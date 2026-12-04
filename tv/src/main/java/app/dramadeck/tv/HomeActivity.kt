@@ -113,6 +113,20 @@ class HomeActivity : Activity() {
         }
         setContentView(page)
         loadSiteRows()
+        // Resting on a poster for a moment starts finding its video, so choosing it plays sooner.
+        page.viewTreeObserver.addOnGlobalFocusChangeListener { _, now ->
+            handler.removeCallbacks(guessNext)
+            guessed = (now as? PosterView)?.card
+            if (guessed != null) handler.postDelayed(guessNext, 900)
+        }
+    }
+
+    private var guessed: DramaCard? = null
+    private val guessNext = Runnable {
+        val c = guessed ?: return@Runnable
+        if (isFinishing) return@Runnable
+        val total = Library.progress(Library.current()?.id, c.slug)?.episodes ?: 0
+        Streams.prefetch(this, c.slug, PlayerActivity.resumePoint(c.slug, total).first, guess = true)
     }
 
     override fun onResume() {

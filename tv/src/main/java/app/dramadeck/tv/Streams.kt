@@ -26,11 +26,24 @@ object Streams {
     private const val TIMEOUT_MS = 25_000L
     private const val KEEP_MS = 24L * 60 * 60 * 1000
 
-    private class Job(val slug: String, val ep: Int, val callbacks: MutableList<(Stream?) -> Unit>) {
+    private class Job(
+        val slug: String,
+        val ep: Int,
+        val callbacks: MutableList<(Stream?) -> Unit>,
+        var urgent: Boolean,
+        /** Only a guess at what may be watched next (nobody waits for it): dropped when too many pile up. */
+        val guess: Boolean = false,
+    ) {
         val key get() = key(slug, ep)
         val tried = LinkedHashSet<String>()
         var checks = 0
         var sawPlaying = false
+
+        fun reset() {
+            tried.clear()
+            checks = 0
+            sawPlaying = false
+        }
     }
 
     /** Checks addresses off the main thread. */
@@ -40,7 +53,10 @@ object Streams {
     private val webOnly = HashMap<String, Long>()
     private const val WEB_ONLY_MS = 6L * 60 * 60 * 1000
 
-    fun isWebOnly(slug: String) = webOnly[slug]?.let { System.currentTimeMillis() - it < WEB_ONLY_MS } == true
+    fun isWebOnly(slug: String): Boolean {
+        load()
+        return webOnly[slug]?.let { System.currentTimeMillis() - it < WEB_ONLY_MS } == true
+    }
 
     /** True when the address answers with a playlist or video (some players try dead addresses first). */
     private fun answers(url: String): Boolean {
@@ -107,6 +123,8 @@ object Streams {
                 val e = o.getJSONObject(k)
                 cache[k] = Stream(e.getString("u"), e.optString("s").takeIf { it.isNotEmpty() }, e.getLong("t"))
             }
+            val w = JSONObject(p.getString("webOnly", "{}") ?: "{}")
+            for (k in w.keys()) webOnly[k] = w.getLong(k)
         } catch (e: Exception) {
             Log.w(TAG, "stream cache unreadable", e)
         }
@@ -118,7 +136,10 @@ object Streams {
         cache.entries.removeAll { now - it.value.foundAt > KEEP_MS }
         val o = JSONObject()
         for ((k, s) in cache) o.put(k, JSONObject().put("u", s.url).put("s", s.subtitle.orEmpty()).put("t", s.foundAt))
-        p.edit().putString("cache", o.toString()).apply()
+        webOnly.entries.removeAll { now - it.value > WEB_ONLY_MS }
+        val w = JSONObject()
+        for ((k, t) in webOnly) w.put(k, t)
+        p.edit().putString("cache", o.toString()).putString("webOnly", w.toString()).apply()
     }
 
     /** Looks up an episode's video; [urgent] puts it ahead of background look-ups. Main thread only. */
@@ -126,24 +147,54 @@ object Streams {
         appContext = context.applicationContext
         cached(slug, ep)?.let { s -> main.post { done(s) }; return }
         if (isWebOnly(slug)) { main.post { done(null) }; return }
+        enqueue(slug, ep, urgent, guess = false, done)
+    }
+
+    private fun enqueue(slug: String, ep: Int, urgent: Boolean, guess: Boolean, done: (Stream?) -> Unit) {
         val k = key(slug, ep)
-        current?.takeIf { it.key == k }?.let { it.callbacks += done; return }
-        queue.firstOrNull { it.key == k }?.let { job ->
+        current?.takeIf { it.key == k }?.let { job ->
             job.callbacks += done
-            if (urgent) { queue.remove(job); queue.addFirst(job) }
+            if (urgent) job.urgent = true
             return
         }
-        val job = Job(slug, ep, mutableListOf(done))
-        if (urgent) queue.addFirst(job) else queue.addLast(job)
+        queue.firstOrNull { it.key == k }?.let { job ->
+            job.callbacks += done
+            if (urgent) { job.urgent = true; queue.remove(job); queue.addFirst(job); preempt() }
+            return
+        }
+        val job = Job(slug, ep, mutableListOf(done), urgent, guess)
+        if (urgent) {
+            queue.addFirst(job)
+            preempt()
+        } else {
+            if (guess) {
+                // Guesses from moving around Home: only the latest few are worth looking up.
+                queue.filter { it.guess }.dropLast(MAX_GUESSES - 1).forEach { queue.remove(it) }
+            }
+            queue.addLast(job)
+        }
         pump()
     }
 
+    /** Someone is waiting: a background look-up in progress steps aside and runs again later. */
+    private fun preempt() {
+        val running = current ?: return
+        if (running.urgent) return
+        Log.i(TAG, "pausing background look-up of ${running.key}")
+        main.removeCallbacks(timeout)
+        current = null
+        running.reset()
+        if (!running.guess) queue.add(minOf(1, queue.size), running)
+    }
+
     /** Looks up an episode in the background, so it starts at once when chosen. */
-    fun prefetch(context: Context, slug: String, ep: Int) {
+    fun prefetch(context: Context, slug: String, ep: Int, guess: Boolean = false) {
         appContext = context.applicationContext
         if (slug.isEmpty() || ep < 1 || cached(slug, ep) != null || isWebOnly(slug)) return
-        get(context, slug, ep, urgent = false) {}
+        enqueue(slug, ep, urgent = false, guess = guess) {}
     }
+
+    private const val MAX_GUESSES = 2
 
     private fun pump() {
         if (current != null) return
@@ -267,6 +318,7 @@ object Streams {
                             // The site plays a video this app can't open directly: the web player will do.
                             Log.w(TAG, "no direct video for ${job.key} (tried ${job.tried})")
                             webOnly[job.slug] = System.currentTimeMillis()
+                            save()
                             finish(job, null)
                         }
                     }
@@ -316,8 +368,8 @@ object Streams {
             session: GeckoSession,
             perm: GeckoSession.PermissionDelegate.ContentPermission,
         ): GeckoResult<Int>? {
-            val autoplay = perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
-                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
+            // The hidden tab may only play silently, so it never takes the sound away from what's on screen.
+            val autoplay = perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
             return GeckoResult.fromValue(
                 if (autoplay) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                 else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
