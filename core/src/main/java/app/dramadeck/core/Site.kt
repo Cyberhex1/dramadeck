@@ -78,7 +78,11 @@ object Site {
             cache[key]?.let { (at, v) -> if (System.currentTimeMillis() - at < CACHE_MS) return v as T }
         }
         val v = load()
-        synchronized(cache) { cache[key] = System.currentTimeMillis() to v }
+        synchronized(cache) {
+            // Searches and pages add up over a long evening: keep the newest few hundred.
+            if (cache.size >= 300) cache.entries.minByOrNull { it.value.first }?.let { cache.remove(it.key) }
+            cache[key] = System.currentTimeMillis() to v
+        }
         return v
     }
 

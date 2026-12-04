@@ -97,6 +97,9 @@ class PlayerActivity : Activity() {
     /** The whole drama plays as one film: no episode titles, one clock and bar for everything. */
     private var movie = false
 
+    /** Between onStart and onStop. */
+    private var started = false
+
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,6 +135,8 @@ class PlayerActivity : Activity() {
         hideMenu()
         // A different drama may play in the app's own player even if the last one needed the site's page.
         if (web) stopWeb()
+        // In the background: onStart plays it when the activity comes back, so don't start it twice.
+        if (!started) return
         if (exo == null) createPlayer()
         exo?.clearMediaItems()
         startEpisode(episode, resumeSec)
@@ -907,6 +912,7 @@ class PlayerActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        started = true
         if (!web) {
             createPlayer()
             startEpisode(episode, lastPosition)
@@ -933,6 +939,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onStop() {
+        started = false
         handler.removeCallbacks(ticker)
         seq++
         releasePlayer()

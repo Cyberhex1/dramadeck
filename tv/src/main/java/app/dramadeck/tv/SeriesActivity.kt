@@ -31,6 +31,7 @@ class SeriesActivity : Activity() {
     private var cover = ""
 
     private lateinit var poster: ImageView
+    private lateinit var posterTitle: TextView
     private lateinit var titleView: TextView
     private lateinit var meta: TextView
     private lateinit var desc: TextView
@@ -56,10 +57,17 @@ class SeriesActivity : Activity() {
         val posterW = dp(250)
         poster = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(Pal.SURFACE, 10)
             clipToOutline = true
         }
-        page.addView(poster, LinearLayout.LayoutParams(posterW, posterW * 3 / 2))
+        // The title shows through when the cover won't load (some image hosts refuse the app).
+        posterTitle = coverPlaceholder(this).apply { textSize = 24f; text = title }
+        val coverBox = FrameLayout(this).apply {
+            background = rounded(Pal.SURFACE, 10)
+            clipToOutline = true
+            addView(posterTitle, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(poster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        page.addView(coverBox, LinearLayout.LayoutParams(posterW, posterW * 3 / 2))
 
         val right = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -153,6 +161,7 @@ class SeriesActivity : Activity() {
         val s = series
         val total = s?.episodes ?: 0
         titleView.text = title
+        posterTitle.text = title
         if (s != null) {
             meta.text = if (total > 0) "$total episodes" else ""
             desc.text = s.description

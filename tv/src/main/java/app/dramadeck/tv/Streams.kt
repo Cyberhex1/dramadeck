@@ -38,11 +38,14 @@ object Streams {
         val tried = LinkedHashSet<String>()
         var checks = 0
         var sawPlaying = false
+        /** Some address couldn't be reached at all (rather than refusing). */
+        var unreachable = false
 
         fun reset() {
             tried.clear()
             checks = 0
             sawPlaying = false
+            unreachable = false
         }
     }
 
@@ -58,25 +61,43 @@ object Streams {
         return webOnly[slug]?.let { System.currentTimeMillis() - it < WEB_ONLY_MS } == true
     }
 
-    /** True when the address answers with a playlist or video (some players try dead addresses first). */
-    private fun answers(url: String): Boolean {
+    /**
+     * How an address answered. MASTER is a playlist that lists the video and the sound together;
+     * VIDEO is a single stream, which may be picture only when the site keeps the sound apart.
+     */
+    private enum class Answer { MASTER, VIDEO, REFUSED, NO_ANSWER }
+
+    /** Whether the address answers with a playlist or video (some players try dead addresses first). */
+    private fun answers(url: String): Answer {
         var c: java.net.HttpURLConnection? = null
         return try {
             c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 5000
                 setRequestProperty("User-Agent", PlayerActivity.USER_AGENT)
-                setRequestProperty("Range", "bytes=0-511")
+                setRequestProperty("Range", "bytes=0-8191")
             }
             val code = c.responseCode
-            if (code !in 200..299) return false.also { Log.i(TAG, "skip $url: $code") }
+            if (code !in 200..299) return Answer.REFUSED.also { Log.i(TAG, "skip $url: $code") }
             val type = c.contentType.orEmpty().lowercase()
-            if (type.startsWith("video/")) return true
-            val head = c.inputStream.use { s -> ByteArray(16).let { b -> String(b, 0, maxOf(0, s.read(b))) } }
-            head.trimStart('﻿', ' ', '\r', '\n').startsWith("#EXTM3U").also { if (!it) Log.i(TAG, "skip $url: not a playlist ($type)") }
+            if (type.startsWith("video/")) return Answer.VIDEO
+            // A single read can return only a few bytes: keep reading until there are enough to tell.
+            val head = c.inputStream.use { s ->
+                val b = ByteArray(8192)
+                var n = 0
+                while (n < b.size) {
+                    val r = s.read(b, n, b.size - n)
+                    if (r < 0) break
+                    n += r
+                }
+                String(b, 0, n)
+            }
+            val text = head.trimStart('\uFEFF', ' ', '\r', '\n')
+            if (!text.startsWith("#EXTM3U")) return Answer.REFUSED.also { Log.i(TAG, "skip $url: not a playlist ($type)") }
+            if (text.contains("#EXT-X-STREAM-INF")) Answer.MASTER else Answer.VIDEO
         } catch (e: Exception) {
             Log.i(TAG, "skip $url: ${e.message}")
-            false
+            Answer.NO_ANSWER
         } finally {
             c?.disconnect()
         }
@@ -111,6 +132,12 @@ object Streams {
     // Found addresses are kept across app restarts (a day), so resuming tomorrow is quick too.
     private var loaded = false
 
+    /** Versioned: addresses saved before 1.1.1 could be picture-only streams, so they are dropped. */
+    private const val CACHE_KEY = "cache2"
+
+    /** Likewise: dramas sent to the web player by 1.1.0 or earlier get another try in the app's player. */
+    private const val WEB_ONLY_KEY = "webOnly2"
+
     private fun prefs() = appContext?.getSharedPreferences("streams", Context.MODE_PRIVATE)
 
     private fun load() {
@@ -118,12 +145,12 @@ object Streams {
         val p = prefs() ?: return
         loaded = true
         try {
-            val o = JSONObject(p.getString("cache", "{}") ?: "{}")
+            val o = JSONObject(p.getString(CACHE_KEY, "{}") ?: "{}")
             for (k in o.keys()) {
                 val e = o.getJSONObject(k)
                 cache[k] = Stream(e.getString("u"), e.optString("s").takeIf { it.isNotEmpty() }, e.getLong("t"))
             }
-            val w = JSONObject(p.getString("webOnly", "{}") ?: "{}")
+            val w = JSONObject(p.getString(WEB_ONLY_KEY, "{}") ?: "{}")
             for (k in w.keys()) webOnly[k] = w.getLong(k)
         } catch (e: Exception) {
             Log.w(TAG, "stream cache unreadable", e)
@@ -139,7 +166,7 @@ object Streams {
         webOnly.entries.removeAll { now - it.value > WEB_ONLY_MS }
         val w = JSONObject()
         for ((k, t) in webOnly) w.put(k, t)
-        p.edit().putString("cache", o.toString()).putString("webOnly", w.toString()).apply()
+        p.edit().remove("cache").putString(CACHE_KEY, o.toString()).remove("webOnly").putString(WEB_ONLY_KEY, w.toString()).apply()
     }
 
     /** Looks up an episode's video; [urgent] puts it ahead of background look-ups. Main thread only. */
@@ -307,9 +334,26 @@ object Streams {
                 job.tried += urls
                 job.checks++
                 checker.execute {
-                    val good = urls.firstOrNull { answers(it) }
+                    // The playlist that lists picture and sound together wins. A single stream is
+                    // only a fallback: some sites keep the sound in a separate one, and playing just
+                    // the picture stream means no sound at all.
+                    var master: String? = null
+                    val single = ArrayList<String>()
+                    var unreachable = false
+                    for (u in urls) {
+                        when (answers(u)) {
+                            Answer.MASTER -> { master = u; break }
+                            Answer.VIDEO -> single += u
+                            Answer.NO_ANSWER -> unreachable = true
+                            Answer.REFUSED -> {}
+                        }
+                    }
+                    // A sound-only stream is never the answer: it would play without a picture.
+                    val soundOnly = Regex("(?i)[._/-](aac|audio|mp4a)[._/-]")
+                    val good = master ?: single.firstOrNull { !soundOnly.containsMatchIn(it) }
                     main.post {
                         job.checks--
+                        if (unreachable) job.unreachable = true
                         if (current !== job) return@post
                         if (good != null) {
                             Log.i(TAG, "video for ${job.key}: $good subtitles: $sub")
@@ -317,8 +361,12 @@ object Streams {
                         } else if (job.sawPlaying && job.checks == 0) {
                             // The site plays a video this app can't open directly: the web player will do.
                             Log.w(TAG, "no direct video for ${job.key} (tried ${job.tried})")
-                            webOnly[job.slug] = System.currentTimeMillis()
-                            save()
+                            // Only remembered when the addresses really refused: a network hiccup
+                            // shouldn't send the drama to the slower web player for hours.
+                            if (!job.unreachable) {
+                                webOnly[job.slug] = System.currentTimeMillis()
+                                save()
+                            }
                             finish(job, null)
                         }
                     }

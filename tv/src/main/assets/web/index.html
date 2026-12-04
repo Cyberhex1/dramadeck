@@ -301,9 +301,9 @@ async function openDrama(c) {
     (resumeEp ? ' · you’re on episode ' + resumeEp : '') + '</div></div></div>' +
     (d.description ? '<div class="desc">' + esc(d.description) + '</div>' : '') +
     '<div class="actions">' +
-    '<button class="btn primary wide" id="play">▶ ' + (resumeEp ? 'Resume on TV' : 'Play on TV') + '</button>' +
+    '<button class="btn primary wide" id="play">▶ ' + (resumeEp ? 'Resume episode ' + resumeEp + ' on TV' : 'Play episodes on TV') + '</button>' +
     '<button class="btn" id="save">' + (d.saved ? '✓ In My List' : '+ My List') + '</button>' +
-    '<button class="btn" id="movie">Watch as a movie</button>' +
+    '<button class="btn" id="movie">🎬 Watch as a movie</button>' +
     '</div><h2>Episodes</h2><div class="eps" id="eps"></div>';
   $('.close', box).onclick = closeSheet;
   const eps = $('#eps', box);
@@ -333,7 +333,7 @@ async function openDrama(c) {
 
 async function play(d, episode, movie) {
   try {
-    await api('/api/play', { slug: d.slug, title: d.title, cover: d.cover, episodes: d.episodes, episode, profile, ...(movie ? { movie: true } : {}) });
+    await api('/api/play', { slug: d.slug, title: d.title, cover: d.cover, episodes: d.episodes, episode, profile, movie: !!movie });
     toast(movie ? 'Playing the whole drama on the TV' : episode ? 'Playing episode ' + episode + ' on the TV' : 'Playing on the TV');
     closeSheet();
   } catch (e) { toast(e.message); }

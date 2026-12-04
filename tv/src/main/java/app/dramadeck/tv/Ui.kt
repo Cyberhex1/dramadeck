@@ -83,6 +83,15 @@ val focusZoom = View.OnFocusChangeListener { v, has ->
     v.translationZ = if (has) 8f else 0f
 }
 
+/** The drama's title, centered, for behind a cover image that may not load. */
+fun coverPlaceholder(context: Context): TextView = context.text("", 17f, bold = true, color = Pal.MUTED).apply {
+    gravity = Gravity.CENTER
+    val p = context.dp(12)
+    setPadding(p, p, p, p)
+    maxLines = 6
+    ellipsize = TextUtils.TruncateAt.END
+}
+
 /**
  * A focusable 2:3 poster with the title underneath and, for dramas in progress, a progress bar.
  */
@@ -91,6 +100,7 @@ class PosterView(context: Context, val widthPx: Int) : LinearLayout(context) {
     val title: TextView
     val sub: TextView
     private val frame = FrameLayout(context)
+    private val placeholder = coverPlaceholder(context)
     private val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
     var card: DramaCard? = null
         private set
@@ -114,6 +124,8 @@ class PosterView(context: Context, val widthPx: Int) : LinearLayout(context) {
                 outline.setRoundRect(0, 0, view.width, view.height, context.dpf(6f))
             }
         }
+        // The title sits behind the cover, so a cover that won't load still shows which drama it is.
+        frame.addView(placeholder, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         frame.addView(image, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         bar.max = 1000
         bar.progressDrawable = context.getDrawable(R.drawable.progress_bar)
@@ -164,6 +176,7 @@ class PosterView(context: Context, val widthPx: Int) : LinearLayout(context) {
     fun bind(c: DramaCard, subtitle: String? = null, progress: Float? = null, onImageFail: (() -> Unit)? = null) {
         card = c
         title.text = c.title
+        placeholder.text = c.title
         sub.text = subtitle.orEmpty()
         sub.visibility = if (subtitle.isNullOrEmpty()) GONE else VISIBLE
         if (progress != null) {
