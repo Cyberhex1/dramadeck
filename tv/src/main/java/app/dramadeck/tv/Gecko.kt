@@ -41,12 +41,34 @@ object Gecko {
             .fissionEnabled(false)
             .lowMemoryDetection(true)
             .extensionsProcessEnabled(true)
+            .configFilePath(lowMemoryConfig(context))
             .consoleOutput(false)
             .build()
         val rt = GeckoRuntime.create(context.applicationContext, settings)
         runtime = rt
         rt.webExtensionController.setPromptDelegate(prompts)
         return rt
+    }
+
+    /**
+     * Engine settings for a 1 GB stick: keep far less video
+     * buffered in memory (the site's 1080p episodes otherwise fill it until Fire OS closes the app).
+     */
+    private fun lowMemoryConfig(context: Context): String {
+        val f = java.io.File(context.filesDir, "gecko-config.yaml")
+        val text = """
+            |prefs:
+            |  media.mediasource.eviction_threshold.video: 20971520
+            |  media.mediasource.eviction_threshold.audio: 5242880
+            |  media.memory_cache_max_size: 8192
+            |  media.video-queue.default-size: 3
+            |  media.video-queue.send-to-compositor-size: 3
+            |  media.memory_caches_combined_limit_kb: 32768
+            |  browser.cache.memory.capacity: 8192
+            |  browser.sessionhistory.max_total_viewers: 0
+            |""".trimMargin()
+        if (!f.exists() || f.readText() != text) f.writeText(text)
+        return f.absolutePath
     }
 
     /** The built-in player extension; installs (once per app version) on first use. */

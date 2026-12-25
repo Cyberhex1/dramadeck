@@ -529,6 +529,7 @@ class PlayerActivity : Activity() {
         Log.i(TAG, "episode $n plays in the web player")
         web = true
         releasePlayer()
+        Streams.suspend()
         unflash()
         setInfoShown(false)
         playerView.visibility = View.GONE

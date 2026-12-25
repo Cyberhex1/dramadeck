@@ -246,9 +246,31 @@ object Streams {
 
     private val timeout = Runnable {
         current?.let {
-            Log.w(TAG, "no video found for ${it.key}")
+            Log.w(TAG, "no video found for ${it.key} (tried ${it.tried.size}, unreachable ${it.unreachable})")
+            // The page offered addresses and every one refused this app: its videos only play
+            // inside the site's page, so skip the wait next time.
+            if (it.tried.isNotEmpty() && !it.unreachable && it.checks == 0) {
+                webOnly[it.slug] = System.currentTimeMillis()
+                save()
+            }
             finish(it, null)
         }
+    }
+
+    /**
+     * The site's page is about to play on screen: close the hidden tab and drop pending look-ups,
+     * because a TV stick hasn't the memory for two pages at once.
+     */
+    fun suspend() {
+        main.removeCallbacks(timeout)
+        val pending = listOfNotNull(current) + queue
+        current = null
+        queue.clear()
+        port = null
+        try { session?.close() } catch (e: Exception) { /* already gone */ }
+        session = null
+        extensionReady = false
+        pending.forEach { job -> job.callbacks.forEach { cb -> try { cb(null) } catch (e: Exception) { Log.w(TAG, "stream callback", e) } } }
     }
 
     private fun finish(job: Job, stream: Stream?) {

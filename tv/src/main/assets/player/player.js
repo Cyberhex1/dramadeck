@@ -288,6 +288,19 @@
     }
   }
 
+  // The site starts an episode with sound once Play is pressed, but the hidden tab may only play
+  // silently, so the site's play() would be refused and the stream never asked for. Mute first.
+  function muteBeforePlay() {
+    try {
+      const proto = window.wrappedJSObject.HTMLMediaElement.prototype;
+      const original = proto.play;
+      exportFunction(function () {
+        try { this.muted = true; } catch (e) { /* not a media element */ }
+        return original.call(this);
+      }, proto, { defineAs: 'play' });
+    } catch (e) { /* not in Firefox: nothing to do */ }
+  }
+
   function stopVideo() {
     const v = video();
     if (!v) return;
@@ -349,7 +362,7 @@
           break;
         case 'init':
           mode = m.mode || 'play';
-          if (mode === 'resolve') { root.classList.remove('dd-tv'); setInterval(tick, 200); break; }
+          if (mode === 'resolve') { root.classList.remove('dd-tv'); muteBeforePlay(); setInterval(tick, 200); break; }
           info = { title: m.title || '', total: m.total || 0, movie: m.movie || null };
           resume = m.resume || null;
           if (overlay) update();
