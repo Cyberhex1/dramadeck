@@ -61,8 +61,6 @@ object Gecko {
             |  media.mediasource.eviction_threshold.video: 20971520
             |  media.mediasource.eviction_threshold.audio: 5242880
             |  media.memory_cache_max_size: 8192
-            |  media.video-queue.default-size: 3
-            |  media.video-queue.send-to-compositor-size: 3
             |  media.memory_caches_combined_limit_kb: 32768
             |  browser.cache.memory.capacity: 8192
             |  browser.sessionhistory.max_total_viewers: 0
